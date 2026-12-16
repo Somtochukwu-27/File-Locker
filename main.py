@@ -1,313 +1,270 @@
 from cryptography.fernet import Fernet, InvalidToken
 import streamlit as st
-import time
 import psycopg as psy
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import VerificationError
 
 
+st.set_page_config(page_title="File Locker", page_icon="🔐")
+st.title("File Locker")
 
-st.title("File Encryptor & Decryptor")
+try:
+    fernet_key = st.secrets.get("FERNET_KEY")
+    if not fernet_key:
+        local_postgres_secrets = st.secrets.get("postgres")
+        if local_postgres_secrets:
+            fernet_key = local_postgres_secrets.get("FERNET_KEY")
+    if not fernet_key:
+        raise KeyError("FERNET_KEY")
+    cipher = Fernet(fernet_key.encode("utf-8"))
+except Exception:
+    st.error("Add a valid FERNET_KEY to Streamlit Secrets before using the app.")
+    st.stop()
 
-if "login_signin" not in st.session_state:
-    st.session_state.login_signin = True
-if "signin_form" not in st.session_state:
-    st.session_state.signin_form = False
-if "login_form" not in st.session_state:
-    st.session_state.login_form  = False
-if "main" not in st.session_state:
-    st.session_state.main = False
-if "encrypt" not in st.session_state:
-    st.session_state.encrypt  = False
-if "decrypt" not in st.session_state:
-    st.session_state.decrypt  = False
-if "username" not in st.session_state:
-    st.session_state.username = None
 
-with open("key/myKey.key", "rb") as myKey:
-    key = myKey.read()
+def get_connection():
+    database_url = st.secrets.get("DATABASE_URL")
+    if database_url:
+        return psy.connect(database_url)
 
-key = Fernet(key)
+    postgres_settings = st.secrets.get("postgres")
+    if postgres_settings:
+        return psy.connect(**postgres_settings)
+
+    raise RuntimeError("Set DATABASE_URL or a [postgres] section in Streamlit Secrets.")
+
+
+def initialize_database():
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    password TEXT NOT NULL
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS file_records (
+                    file_id BIGSERIAL PRIMARY KEY,
+                    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+                    file_name TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    file_data BYTEA NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS file_records_user_created_idx
+                ON file_records (username, created_at DESC)
+                """
+            )
+
+
+try:
+    initialize_database()
+except Exception:
+    st.error(
+        "Could not connect to PostgreSQL. Check DATABASE_URL in Streamlit Cloud "
+        "Secrets, or the [postgres] settings in your local secrets.toml."
+    )
+    st.stop()
+
 
 password_hasher = PasswordHasher()
 
-def password_hash(password):
-    return password_hasher.hash(password)
+if "username" not in st.session_state:
+    st.session_state.username = None
 
+if st.session_state.username is None:
+    signup_tab, login_tab = st.tabs(["Create account", "Log in"])
 
-if st.session_state.login_signin:
-############################################### SIGN UP ###########################################
-    st.subheader("Create An an account")
-    if st.button("Sign In"):
-        st.session_state.login_form = False
-        st.session_state.signin_form = True
-        st.rerun()
+    with signup_tab:
+        with st.form("signup_form"):
+            st.subheader("Create an account")
+            signup_username = st.text_input("Username").strip()
+            signup_password = st.text_input("Password", type="password")
+            confirm_password = st.text_input("Confirm password", type="password")
+            signup_submitted = st.form_submit_button("Create account")
 
-    if st.session_state.signin_form:
-        if st.button("❌ Cancel"):
-            st.session_state.signin_form = False
-            st.rerun()
-
-        with st.form("Sign in Form"):
-            st.write("Create An Account")
-            username = st.text_input("Username  (required)").strip()
-            password = st.text_input("Password  (required)", type="password")
-            confirm_password = st.text_input("Confirm Password  (required)", type="password")
-
-            submitted = st.form_submit_button("Sign In")
-
-            if submitted:
-                if not username or not password or not confirm_password:
-                    st.error("Do not leave the required inputs empty")
-
-                elif password != confirm_password:
-                    st.error("Password confirmation failed")
-
+        if signup_submitted:
+            if not signup_username or not signup_password or not confirm_password:
+                st.error("Fill in all three fields.")
+            elif signup_password != confirm_password:
+                st.error("The passwords do not match.")
+            else:
+                password_hash = password_hasher.hash(signup_password)
+                try:
+                    with get_connection() as connection:
+                        with connection.cursor() as cursor:
+                            cursor.execute(
+                                "INSERT INTO users (username, password) VALUES (%s, %s)",
+                                (signup_username, password_hash),
+                            )
+                except psy.errors.UniqueViolation:
+                    st.error("That username already exists. Choose another one.")
+                except psy.Error:
+                    st.error("I could not create the account. Check the database connection.")
                 else:
-                    password = password_hash(password)
+                    st.success("Account created. Select the Log in tab to sign in.")
 
-                    try:
-                        with psy.connect(**st.secrets["postgres"]) as connection:
-                            with connection.cursor() as cursor:
-                                cursor.execute(
-                                    "INSERT INTO users (username, password) VALUES (%s, %s)",
-                                    (username, password),
-                                )
+    with login_tab:
+        with st.form("login_form"):
+            st.subheader("Log in")
+            login_username = st.text_input("Username", key="login_username").strip()
+            login_password = st.text_input(
+                "Password", type="password", key="login_password"
+            )
+            login_submitted = st.form_submit_button("Log in")
 
-                    except psy.errors.UniqueViolation:
-                        st.error("That username already exists. Choose another one.")
-
-                    except psy.Error:
-                        st.error("I could not save the account. Check PostgreSQL.")
-
-                    else:
-                        st.toast("Account created successfully.", duration=1)
-                        st.session_state.signin_form = False
-                        st.rerun()
-
-
-
-############################################### LOG IN ###########################################
-    st.write("")
-    st.write("")
-    st.write("")
-    st.subheader("Log Into Your Account")
-    if st.button("Log In"):
-        st.session_state.signin_form = False
-        st.session_state.login_form = True
-        st.rerun()
-
-    if st.session_state.login_form:
-        if st.button("❌ Cancel"):
-            st.session_state.login_form = False
-            st.rerun()
-
-        with st.form("Log in Form"):
-            st.write("Log Into Your Account")
-            logged_username = st.text_input("Username").strip()
-            logged_password = st.text_input("Password", type="password")
-            submitted= st.form_submit_button("Log In")
-
-            if submitted:
-                if not logged_username or not logged_password:
-                    st.error("Enter your username and password.")
-
+        if login_submitted:
+            if not login_username or not login_password:
+                st.error("Enter your username and password.")
+            else:
+                try:
+                    with get_connection() as connection:
+                        with connection.cursor() as cursor:
+                            cursor.execute(
+                                "SELECT password FROM users WHERE username = %s",
+                                (login_username,),
+                            )
+                            user_row = cursor.fetchone()
+                except psy.Error:
+                    st.error("I could not check the account. Check the database connection.")
                 else:
-                    try:
-                        with psy.connect(**st.secrets["postgres"]) as connection:
-                            with connection.cursor() as cursor:
-                                cursor.execute(
-                                    "SELECT password FROM users WHERE username = %s",
-                                    (logged_username,),
-                                )
-                                user_row = cursor.fetchone()
-
-                    except psy.Error:
-                        st.error("I could not check the account. Check PostgreSQL.")
-
+                    if user_row is None:
+                        st.error("Invalid username or password.")
                     else:
-                        if user_row is None:
+                        try:
+                            password_hasher.verify(user_row[0], login_password)
+                        except VerificationError:
                             st.error("Invalid username or password.")
-
                         else:
-                            try:
-                                password_hasher.verify(user_row[0], logged_password)
+                            st.session_state.username = login_username
+                            st.rerun()
 
-                            except VerifyMismatchError:
-                                st.error("Invalid username or password.")
-
-                            else:
-                                st.session_state.username = logged_username
-                                st.session_state.login_signin = False
-                                st.session_state.main = True
-                                st.rerun()
+    st.stop()
 
 
+account_column, logout_column = st.columns([4, 1])
+account_column.caption(f"Signed in as {st.session_state.username}")
+if logout_column.button("Log out"):
+    st.session_state.username = None
+    st.session_state.pop("decrypted_download", None)
+    st.session_state.pop("decrypted_name", None)
+    st.rerun()
 
 
-#############################################  ENCRYPTION & DECRYPTION SECTION     ##############################################
-if st.session_state.main:
-    if st.button("Encrypt A File"):
+encrypt_tab, decrypt_tab = st.tabs(["Encrypt a file", "Decrypt a file"])
 
-        st.session_state.decrypt  = False
-        st.session_state.encrypt = True
-        st.rerun()
+with encrypt_tab:
+    st.write("Choose a file from your device. The encrypted copy will be saved in your locker.")
+    with st.form("encrypt_file_form"):
+        uploaded_file = st.file_uploader("File to encrypt", key="encrypt_upload")
+        encrypt_submitted = st.form_submit_button("Encrypt and save")
 
-    if st.session_state.encrypt:
-        if st.button("❌ Cancel"):
-            st.session_state.encrypt = False
-            st.rerun()
-        
-        with st.form("Encrypt File"):
-            st.write("Encrypt A File")
-            file_name = st.text_input("File Name")
-            file_path = st.text_input("Put The File Path Of The File You Want To Encrypt")
-
-            if st.form_submit_button("Encrypt"):
-                if not file_name:
-                   st.toast("Enter the file name", duration=2)
-                elif not file_path:
-                    st.toast("Enter the full path to the file.", duration=2)
-
-                else:
-                    try:
-                        with open(file_path, "rb") as source_file:
-                            plain_file = source_file.read()
-                        encrypted_file = key.encrypt(plain_file)
-
-                        with psy.connect(**st.secrets["postgres"]) as connection:
-                            with connection.cursor() as cursor:
-                                cursor.execute(
-                                    """
-                                    INSERT INTO file_records
-                                        (username, file_name, operation, file_data)
-                                    VALUES (%s, %s, %s, %s)
-                                    """,
-                                    (
-                                        st.session_state.username,
-                                        f"encrypted.{file_name}",
-                                        "encrypted",
-                                        encrypted_file,
-                                    ),
-                                )
-
-                        success = st.success("File encrypted successfully")
-                        time.sleep(1)
-                        success.empty()
-                        st.session_state.encrypt = False
-                        st.rerun()
-                    except psy.Error:
-                        st.error("I could not save the encrypted file. Check PostgreSQL.")
-                    except FileNotFoundError:
-                        st.error(f"'{file_path}' : Not Found. Check the Path")
-                    except PermissionError:
-                        st.error("That path may be a folder. Enter the path to a file.")
-
-
-    st.write("")
-    st.write("")
-    st.write("")
-    st.write("")
-    if st.button("Decrypt A File"):
-        st.session_state.encrypt  = False
-        st.session_state.decrypted_download_btn = False
-        st.session_state.decrypt = True
-        st.rerun()
-
-    if st.session_state.decrypt:
-        if st.button("❌ Cancel"):
-            st.session_state.decrypt = False
-
-        with st.form("Decrypt File"):
-            st.write("Decrypt A File")
-
-            file_name = st.text_input("File Name")
-            file_path = st.text_input("Put the file path of the file you want to decrypt")
-
-            submitted = st.form_submit_button("Decrypt")
-
-            if submitted:
-                if not file_name:
-                    st.toast("Put the file name")
-                            
-                elif not file_path:
-                    st.toast("There must be a file path")
-
-                else:
-                    try:
-                        with open(file_path.strip(), "rb") as encrypted_source:
-                            encrypted_bytes = encrypted_source.read()
-
-                        decrypted_file = key.decrypt(encrypted_bytes)
-
-                        with psy.connect(**st.secrets["postgres"]) as connection:
-                            with connection.cursor() as cursor:
-                                cursor.execute(
-                                    """
-                                    INSERT INTO file_records
-                                        (username, file_name, operation, file_data)
-                                    VALUES (%s, %s, %s, %s)
-                                    """,
-                                    (
-                                        st.session_state.username,
-                                        f"decrypted.{file_name}",
-                                        "decrypted",
-                                        decrypted_file,
-                                    ),
-                                )
-
-                        success = st.success("File decrypted successfully")
-                        time.sleep(1)
-                        success.empty()
-
-                        st.session_state.decrypt = False
-                        st.rerun()
-                    except FileNotFoundError:
-                        st.error("I couldn't find that file. Check the path.")
-                    except PermissionError:
-                        st.error("That path may be a folder. Enter the path to a file.")
-                    except InvalidToken:
-                        st.error("I couldn't decrypt this file. Check that it was encrypted " "with this key and hasn't been changed.")
-                    except psy.Error:
-                        st.error("I could not save the decrypted file. Check PostgreSQL.")
-
-
-    st.subheader("Saved files")
-
-    try:
-        with psy.connect(**st.secrets["postgres"]) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT file_id, file_name, operation, file_data, created_at
-                    FROM file_records
-                    WHERE username = %s
-                    ORDER BY created_at DESC, file_id DESC
-                    """,
-                    (st.session_state.username,),
-                )
-                saved_files = cursor.fetchall()
-
-    except psy.Error:
-        st.error("I could not load your saved files. Check PostgreSQL.")
-
-    else:
-        if not saved_files:
-            st.info("You have not saved any files yet.")
-
+    if encrypt_submitted:
+        if uploaded_file is None:
+            st.error("Choose a file first.")
         else:
-            for index, file_record in enumerate(saved_files, start=1):
-                file_id, file_name, operation, file_data, created_at = file_record
+            original_name = uploaded_file.name.replace("\\", "/").split("/")[-1]
+            encrypted_bytes = cipher.encrypt(uploaded_file.getvalue())
+            stored_name = f"encrypted.{original_name}"
 
-                details_column, download_column = st.columns([4, 1])
+            try:
+                with get_connection() as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            INSERT INTO file_records
+                                (username, file_name, operation, file_data)
+                            VALUES (%s, %s, %s, %s)
+                            """,
+                            (
+                                st.session_state.username,
+                                stored_name,
+                                "encrypted",
+                                encrypted_bytes,
+                            ),
+                        )
+            except psy.Error:
+                st.error("I could not save the encrypted file. Check PostgreSQL.")
+            else:
+                st.success("Encrypted file saved in your locker.")
 
-                details_column.write(
-                    f"{index}.)  {file_name}  ·  {operation} · {created_at}"
-                )
 
-                download_column.download_button(
-                    "Download",
-                    data=file_data,
-                    file_name=file_name,
-                    key=f"download_{file_id}",
-                )
+with decrypt_tab:
+    st.write("Upload an encrypted file you downloaded from your locker.")
+    with st.form("decrypt_file_form"):
+        encrypted_upload = st.file_uploader(
+            "Encrypted file to decrypt", key="decrypt_upload"
+        )
+        decrypt_submitted = st.form_submit_button("Decrypt")
+
+    if decrypt_submitted:
+        if encrypted_upload is None:
+            st.error("Choose an encrypted file first.")
+        else:
+            try:
+                decrypted_bytes = cipher.decrypt(encrypted_upload.getvalue())
+            except InvalidToken:
+                st.error("I could not decrypt this file with the current key.")
+            else:
+                encrypted_name = encrypted_upload.name.replace("\\", "/").split("/")[-1]
+                if encrypted_name.startswith("encrypted."):
+                    download_name = encrypted_name[len("encrypted.") :]
+                elif encrypted_name.endswith(".locked"):
+                    download_name = encrypted_name[: -len(".locked")]
+                else:
+                    download_name = encrypted_name
+
+                st.session_state.decrypted_download = decrypted_bytes
+                st.session_state.decrypted_name = download_name
+                st.success("File decrypted. Download the decrypted copy below.")
+
+    if "decrypted_download" in st.session_state:
+        st.download_button(
+            "Download decrypted file",
+            data=st.session_state.decrypted_download,
+            file_name=st.session_state.decrypted_name,
+            mime="application/octet-stream",
+            key="download_decrypted",
+        )
+
+
+st.subheader("Saved encrypted files")
+
+try:
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT file_id, file_name, file_data, created_at
+                FROM file_records
+                WHERE username = %s AND operation = %s
+                ORDER BY created_at DESC, file_id DESC
+                """,
+                (st.session_state.username, "encrypted"),
+            )
+            saved_files = cursor.fetchall()
+except psy.Error:
+    st.error("I could not load your saved files. Check PostgreSQL.")
+else:
+    if not saved_files:
+        st.info("You have not saved any encrypted files yet.")
+    else:
+        for file_id, file_name, file_data, created_at in saved_files:
+            details_column, download_column = st.columns([4, 1])
+            details_column.write(file_name)
+            details_column.caption(created_at.strftime("%Y-%m-%d %H:%M UTC"))
+            download_column.download_button(
+                "Download",
+                data=bytes(file_data),
+                file_name=file_name,
+                mime="application/octet-stream",
+                key=f"download_encrypted_{file_id}",
+            )
