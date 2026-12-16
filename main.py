@@ -19,13 +19,10 @@ if "main" not in st.session_state:
     st.session_state.main = False
 if "encrypt" not in st.session_state:
     st.session_state.encrypt  = False
-    st.session_state.decrypted_download_btn  = False
 if "decrypt" not in st.session_state:
     st.session_state.decrypt  = False
 if "username" not in st.session_state:
     st.session_state.username = None
-if "add_file" not in st.session_state:
-    st.session_state.add_file = False
 
 with open("key/myKey.key", "rb") as myKey:
     key = myKey.read()
