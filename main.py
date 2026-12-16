@@ -29,7 +29,12 @@ def get_connection():
 
     postgres_settings = st.secrets.get("postgres")
     if postgres_settings:
-        return psy.connect(**postgres_settings)
+        connection_settings = {
+            name: value
+            for name, value in postgres_settings.items()
+            if name != "FERNET_KEY"
+        }
+        return psy.connect(**connection_settings)
 
     raise RuntimeError("Set DATABASE_URL or a [postgres] section in Streamlit Secrets.")
 
