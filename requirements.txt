@@ -1,3 +1,4 @@
+streamlit
 cryptography
 psycopg[binary]
 argon2-cffi
