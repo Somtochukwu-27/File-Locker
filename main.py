@@ -9,6 +9,19 @@ from argon2.exceptions import VerifyMismatchError
 
 st.set_page_config(page_title="File Locker", page_icon="🔐")
 
+key = Fernet(st.secrets["FERNET_KEY"].encode())
+
+def scramble_user(username: str) -> str:
+    return key.encrypt(username.encode()).decode()
+
+def unscramble_user(token: str) -> str | None:
+    try:
+        return key.decrypt(token.encode()).decode()
+    except InvalidToken:
+        return None
+
+
+
 st.title("File Locker")
 
 if "login_signin" not in st.session_state:
@@ -30,10 +43,17 @@ if "add_file" not in st.session_state:
     st.session_state.add_file = False
 
 
-key = Fernet(st.secrets["FERNET_KEY"].encode())
+if not st.session_state.username and "session" in st.query_params:
+    restored_user = unscramble_user(st.query_params["session"])
+    if restored_user:
+        st.session_state.username = restored_user
+        st.session_state.login_signin = False
+        st.session_state.main = True
+    else:
+        st.query_params.clear()
+
 
 password_hasher = PasswordHasher()
-
 def password_hash(password):
     return password_hasher.hash(password)
 
@@ -141,6 +161,7 @@ if st.session_state.login_signin:
 
                             else:
                                 st.session_state.username = logged_username
+                                st.query_params["session"] = scramble_user(logged_username)
                                 st.session_state.login_signin = False
                                 st.session_state.main = True
                                 st.rerun()
@@ -229,6 +250,7 @@ if st.session_state.main:
     if st.session_state.decrypt:
         if st.button("❌ Cancel"):
             st.session_state.decrypt = False
+            st.rerun()
 
         with st.form("Decrypt File"):
             st.write("Decrypt A File")
@@ -331,3 +353,16 @@ if st.session_state.main:
                     file_name=file_name,
                     key=f"download_{file_id}",
                 )
+
+    st.write("")
+    _, logout_col = st.columns([6, 1])
+
+    with logout_col:
+        if st.button("Log Out", use_container_width=True):
+            st.query_params.clear()
+            st.session_state.username = None
+            st.session_state.main = False
+            st.session_state.encrypt = False
+            st.session_state.decrypt = False
+            st.session_state.login_signin = True
+            st.rerun()
