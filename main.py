@@ -80,8 +80,8 @@ if st.session_state.login_signin:
                     except psy.errors.UniqueViolation:
                         st.error("That username already exists. Choose another one.")
 
-                    except psy.Error:
-                        st.error("I could not save the account. Check PostgreSQL.")
+                    except psy.Error as e:
+                        st.error(f"Database error: {e}")
 
                     else:
                         st.toast("Account created successfully.", duration=1)
