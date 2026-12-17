@@ -84,7 +84,7 @@ if st.session_state.login_signin:
                         st.error(f"Database error: {e}")
 
                     else:
-                        st.toast("Account created successfully.", duration=1)
+                        st.toast("Account created successfully.", duration=2)
                         st.session_state.signin_form = False
                         st.rerun()
 
