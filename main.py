@@ -49,6 +49,12 @@ if not st.session_state.username and "session" in st.query_params:
         st.session_state.username = restored_user
         st.session_state.login_signin = False
         st.session_state.main = True
+        if st.query_params.get("mode") == "encrypt":
+            st.session_state.encrypt = True
+            st.session_state.decrypt = False
+        elif st.query_params.get("mode") == "decrypt":
+            st.session_state.decrypt = True
+            st.session_state.encrypt = False
     else:
         st.query_params.clear()
 
@@ -172,14 +178,15 @@ if st.session_state.login_signin:
 #############################################  ENCRYPTION & DECRYPTION SECTION     ##############################################
 if st.session_state.main:
     if st.button("Encrypt A File"):
-
-        st.session_state.decrypt  = False
+        st.session_state.decrypt = False
         st.session_state.encrypt = True
+        st.query_params["mode"] = "encrypt"
         st.rerun()
 
     if st.session_state.encrypt:
         if st.button("❌ Cancel"):
             st.session_state.encrypt = False
+            st.query_params.pop("mode", None)
             st.rerun()
         
         with st.form("Encrypt File"):
@@ -228,6 +235,7 @@ if st.session_state.main:
                         time.sleep(1)
                         success.empty()
                         st.session_state.encrypt = False
+                        st.query_params.pop("mode", None)
                         st.rerun()
                     except psy.Error:
                         st.error("I could not save the encrypted file. Check PostgreSQL.")
@@ -242,14 +250,16 @@ if st.session_state.main:
     st.write("")
     st.write("")
     if st.button("Decrypt A File"):
-        st.session_state.encrypt  = False
+        st.session_state.encrypt = False
         st.session_state.decrypted_download_btn = False
         st.session_state.decrypt = True
+        st.query_params["mode"] = "decrypt"
         st.rerun()
 
     if st.session_state.decrypt:
         if st.button("❌ Cancel"):
             st.session_state.decrypt = False
+            st.query_params.pop("mode", None)
             st.rerun()
 
         with st.form("Decrypt File"):
@@ -301,8 +311,8 @@ if st.session_state.main:
                         success = st.success("File decrypted successfully")
                         time.sleep(1)
                         success.empty()
-
                         st.session_state.decrypt = False
+                        st.query_params.pop("mode", None)
                         st.rerun()
                     except FileNotFoundError:
                         st.error("I couldn't find that file. Check the path.")
